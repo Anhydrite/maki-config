@@ -39,6 +39,14 @@ local function stored_key()
   return saved and saved.api_key
 end
 
+-- 0.7.2 moved `session_id` out of the `openai` table.
+local NEW_PROVIDER_API = (function()
+  local ok, version = pcall(maki.version)
+  return ok and maki.version.ge(version, "0.7.2")
+end)()
+local SESSION_ID = NEW_PROVIDER_API and { headers = { "x-opencode-session" } } or nil
+local OPENAI_SESSION_ID = not NEW_PROVIDER_API and { header = "x-opencode-session" } or nil
+
 maki.provider.register({
   slug = "ocgo",
   display_name = "Opencode Go (DeepSeek thinking fix)",
@@ -50,11 +58,13 @@ maki.provider.register({
   context_window = 1000000,
   max_output_tokens = 384000,
 
+  -- Zen requires a stable per-conversation id, like the built-in provider.
+  session_id = SESSION_ID,
+
   openai = {
-    -- Zen requires a stable per-conversation id, like the built-in provider.
-    session_id = { header = "x-opencode-session" },
     -- Adaptive thinking goes out as `reasoning_effort`.
     thinking = { dialect = "standard" },
+    session_id = OPENAI_SESSION_ID,
   },
 
   auth = function()
