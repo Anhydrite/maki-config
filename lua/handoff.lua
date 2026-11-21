@@ -512,7 +512,15 @@ local TEST_SUBCOMMANDS = {
   gradlew = true,
 }
 
-local ALWAYS_DENY = { tox = true, nox = true, nose = true, ctest = true }
+local ALWAYS_DENY = {
+  tox = true,
+  nox = true,
+  nose = true,
+  ctest = true,
+  gotestsum = true,
+  ginkgo = true,
+  richgo = true,
+}
 
 local PATH_RUNNERS = { jest = true, vitest = true, mocha = true, rspec = true, phpunit = true }
 

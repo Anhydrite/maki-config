@@ -266,18 +266,20 @@ the human instead of the agent claiming the suite is green.
 
 While it is on, a system-prompt block tells the agent to skip planning and full
 CI, change only what was asked, and run only the test that change touches
-(one file, a `::nodeid`, or `-k` on a named file). Self-validation is read-only
-plus lint/format, and the turn must end with an "À valider" block listing what
-was and was not run.
+(one file, a `::nodeid`, a `-k` filter, or `go test -run TestName ./pkg`).
+Self-validation is read-only plus lint/format, and the turn must end with an
+"À valider" block listing what was and was not run.
 
 A bash input layer enforces the test rule. It blocks whole-suite and
 whole-project commands: `pytest` with no file or node id, bare `make`,
 `make test`, `make all`, `make doc`, `make docker-ci`, `npm test`, `cargo test`,
-`go test`, `tox`, `ctest`, and the other runners listed in the classifier.
-`make format`, `make lint`, `ruff`, and a targeted test file or node id pass.
-A blocked command returns a short reason to the model, which proposes the
-targeted test instead. `/handoff check <cmd>` shows the same verdict without
-running anything, which is the quick way to debug a false positive.
+`go test` without a `-run` filter, `gotestsum`, `tox`, `ctest`, and the other
+runners listed in the classifier. `make format`, `make lint`, `ruff`, and a
+targeted test file, node id, or `go test -run TestName ./pkg` pass. A blocked
+command returns a short reason to the model, which proposes the targeted test
+instead. `/handoff check <cmd>` shows the same verdict without running
+anything, which is the quick way to debug a false positive. The same gate
+covers `bg_run`, so moving a suite run to the background does not bypass it.
 
 When a broader run is genuinely needed, `/handoff allow-tests` unlocks exactly
 one blocked command; the next one is blocked again. The status line shows
@@ -287,11 +289,10 @@ The `on` flag persists in `~/.local/state/maki/handoff.json`, so `/reload` and
 a restart keep the mode armed; only `/handoff off` clears it. The one-command
 unlock stays in memory and is lost on reload.
 
-Limits: the hook covers `bash` only. `code_execution`, MCP shells, and other
-tools that start processes (like the `bg_run` job runner) are not intercepted
-(the prompt forbids them, but there is no hard guarantee), and a line typed
-with `!` in the input bypasses it on purpose, since the human may always run
-what they want.
+Limits: the guard covers `bash` and `bg_run`. `code_execution`, MCP shells, and
+other tools that start processes are not intercepted directly (nested `bash`
+calls from them still are), and a line typed with `!` in the input bypasses it
+on purpose, since the human may always run what they want.
 
 ## Relance mode
 
