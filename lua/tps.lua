@@ -1,15 +1,19 @@
--- Real-time tokens-per-second, ported from pi-token-speed.
+-- Live tokens-per-second under the chat input, ported from pi-token-speed.
 --
--- On a build that fires TextDelta, ThinkingDelta and ToolCallDelta while the
--- model streams, the rate is measured from the deltas themselves instead of
--- polling session.read at round boundaries. Tool execution time is paused
--- out, and TurnEnd reconciles the exact provider usage so the final average
--- is not an estimate.
+-- The rate comes from the deltas the model streams, measured over a sliding
+-- window, so the figure moves while the answer is being written. Tool
+-- execution time is paused out, and TurnEnd reconciles the exact provider
+-- usage so the final average is not an estimate.
 --
--- Stock Maki (0.6.5 as released) has neither those events nor maki.uv.hrtime.
--- There the plugin falls back to TurnStart -> TurnEnd wall time minus
--- ToolDone.duration_ms, using os.time() as the clock. Same figure, coarser
--- resolution, no live updates while the model streams.
+-- Stock Maki (0.7.1 as released) fires neither TextDelta/ThinkingDelta nor
+-- exposes maki.uv.hrtime. There the plugin falls back to polling
+-- session.read at round boundaries, using os.time() as the clock: same
+-- figure, coarser resolution, no live movement while the model streams.
+-- A build with the delta events and hrtime lights the live mode up on its
+-- own, no config change.
+--
+-- Off by default: the callbacks return immediately and nothing renders
+-- until `/tps on` (or "enabled": true in tps.json).
 
 local CONFIG_FILE = "tps.json"
 local MIN_WINDOW_MS = 100
@@ -17,22 +21,18 @@ local MAX_WINDOW_MS = 30000
 local COMPACT_AT = 5000
 local ZWSP = "\226\128\139"
 
+-- No colors, no icon, no bold: the whole hint stays dim, and the counter
+-- keeps a fixed width so a changing figure does not make it jump around.
+local SUFFIX_STYLE = "dim"
+
 local DEFAULTS = {
+  enabled = false,
   display = "tps",
-  icon = "⚡",
   slidingWindow = 1000,
-  updateInterval = 0,
+  updateInterval = 100,
   countStrategy = "estimate",
   endTpsBehavior = "average",
   formatDuration = false,
-  thresholds = { slow = 0, medium = 15, fast = 30, blazing = 45 },
-  colors = {
-    slow = "error",
-    medium = "accent",
-    fast = "tool_success",
-    blazing = "item",
-  },
-  displayColors = { count = "", elapsed = "", ttft = "" },
   providerOverrides = {},
 }
 
@@ -85,6 +85,7 @@ local function clamp(value, lo, hi, fallback)
 end
 
 local function validate(cfg)
+  cfg.enabled = cfg.enabled == true
   if cfg.display ~= "tps" and cfg.display ~= "ttft" and cfg.display ~= "stats" and cfg.display ~= "full" then
     cfg.display = DEFAULTS.display
   end
@@ -96,33 +97,7 @@ local function validate(cfg)
   end
   cfg.slidingWindow = clamp(cfg.slidingWindow, MIN_WINDOW_MS, MAX_WINDOW_MS, DEFAULTS.slidingWindow)
   cfg.updateInterval = clamp(cfg.updateInterval, 0, 60000, DEFAULTS.updateInterval)
-  cfg.icon = type(cfg.icon) == "string" and cfg.icon or DEFAULTS.icon
   cfg.formatDuration = cfg.formatDuration == true
-
-  local t = type(cfg.thresholds) == "table" and cfg.thresholds or {}
-  local slow = clamp(t.slow, 0, 100000, DEFAULTS.thresholds.slow)
-  local medium = clamp(t.medium, 0, 100000, DEFAULTS.thresholds.medium)
-  local fast = clamp(t.fast, 0, 100000, DEFAULTS.thresholds.fast)
-  local blazing = clamp(t.blazing, 0, 100000, DEFAULTS.thresholds.blazing)
-  if not (slow < medium and medium < fast and fast < blazing) then
-    slow, medium, fast, blazing = DEFAULTS.thresholds.slow, DEFAULTS.thresholds.medium, DEFAULTS.thresholds.fast, DEFAULTS.thresholds.blazing
-  end
-  cfg.thresholds = { slow = slow, medium = medium, fast = fast, blazing = blazing }
-
-  local c = type(cfg.colors) == "table" and cfg.colors or {}
-  cfg.colors = {
-    slow = type(c.slow) == "string" and c.slow ~= "" and c.slow or DEFAULTS.colors.slow,
-    medium = type(c.medium) == "string" and c.medium ~= "" and c.medium or DEFAULTS.colors.medium,
-    fast = type(c.fast) == "string" and c.fast ~= "" and c.fast or DEFAULTS.colors.fast,
-    blazing = type(c.blazing) == "string" and c.blazing ~= "" and c.blazing or DEFAULTS.colors.blazing,
-  }
-
-  local dc = type(cfg.displayColors) == "table" and cfg.displayColors or {}
-  cfg.displayColors = {
-    count = type(dc.count) == "string" and dc.count or "",
-    elapsed = type(dc.elapsed) == "string" and dc.elapsed or "",
-    ttft = type(dc.ttft) == "string" and dc.ttft or "",
-  }
 
   if type(cfg.providerOverrides) ~= "table" then
     cfg.providerOverrides = {}
@@ -362,20 +337,21 @@ function Engine:ttft_ms()
 end
 
 function Engine:turn_elapsed_ms()
-  if not self.turn_start then
+  local start = self.turn_start or self.start_time
+  if not start then
     return 0
   end
   if self.streaming then
-    return math.max(now_ms() - self.turn_start - self.paused_ms, 0)
+    return math.max(now_ms() - start - self.paused_ms, 0)
   end
   local end_time = self.end_time or now_ms()
-  return math.max(end_time - self.turn_start - self.tool_ms, 0)
+  return math.max(end_time - start - self.tool_ms, 0)
 end
 
 function Engine:avg_tps()
-  -- No TurnStart means no elapsed time to divide by; a reconciled token
-  -- count alone would read as an absurd rate.
-  if not self.turn_start then
+  -- No start means no elapsed time to divide by; a reconciled token count
+  -- alone would read as an absurd rate.
+  if not (self.turn_start or self.start_time) then
     return 0
   end
   -- A one-chunk answer can finish in under a millisecond; the 0.5s floor
@@ -445,26 +421,6 @@ local function format_duration(seconds)
   return string.format("%.1fs", secs)
 end
 
-local function tier(cfg, tps)
-  if tps >= cfg.thresholds.blazing then
-    return "blazing"
-  end
-  if tps >= cfg.thresholds.fast then
-    return "fast"
-  end
-  if tps >= cfg.thresholds.medium then
-    return "medium"
-  end
-  return "slow"
-end
-
-local function style_or(style, fallback)
-  if type(style) == "string" and style ~= "" then
-    return style
-  end
-  return fallback
-end
-
 local function elapsed_text(cfg, engine)
   local secs = engine:turn_elapsed_ms() / 1000
   if cfg.formatDuration then
@@ -474,9 +430,13 @@ local function elapsed_text(cfg, engine)
 end
 
 local last_render = 0
+local session_id = nil
 
 local function render(engine, force)
   local cfg = engine.cfg
+  if not cfg.enabled then
+    return
+  end
   local now = now_ms()
   if not force and cfg.updateInterval > 0 and now - last_render < cfg.updateInterval then
     return
@@ -488,46 +448,43 @@ local function render(engine, force)
     return
   end
   engine.displayed = tps
+  -- Fixed width, dim, no padding: the hint keeps its place while the figure
+  -- moves and stays quiet next to the input.
   local spans = {
-    { string.format(" %.1f tok/s", tps), "dim" },
+    { string.format("%4.1f tok/s", tps), SUFFIX_STYLE },
   }
 
-  local dc = cfg.displayColors
-  local function part(text, style)
+  local function part(text)
     if text ~= "" then
-      spans[#spans + 1] = { text, style_or(style, "dim") }
+      spans[#spans + 1] = { text, SUFFIX_STYLE }
     end
   end
 
   if cfg.display == "ttft" then
-    part(" (TTFT: ", "dim")
-    part(string.format("%d ms", engine:ttft_ms()), dc.ttft)
-    part(")", "dim")
+    part("(TTFT: " .. string.format("%d ms", engine:ttft_ms()) .. ")")
   elseif cfg.display == "stats" then
-    part(" (", "dim")
-    part(string.format("%d tok", engine.tokens), dc.count)
-    part(" in ", "dim")
-    part(elapsed_text(cfg, engine), dc.elapsed)
-    part(")", "dim")
+    part("(" .. string.format("%d tok", engine.tokens) .. " in " .. elapsed_text(cfg, engine) .. ")")
   elseif cfg.display == "full" then
-    part(" (", "dim")
-    part(string.format("%d tok", engine.tokens), dc.count)
-    part(" in ", "dim")
-    part(elapsed_text(cfg, engine), dc.elapsed)
-    part(" · TTFT: ", "dim")
-    part(string.format("%d ms", engine:ttft_ms()), dc.ttft)
-    part(")", "dim")
+    part(
+      "("
+        .. string.format("%d tok", engine.tokens)
+        .. " in "
+        .. elapsed_text(cfg, engine)
+        .. " · TTFT: "
+        .. string.format("%d ms", engine:ttft_ms())
+        .. ")"
+    )
   end
 
-  spans[#spans + 1] = { ZWSP, "dim" }
-  maki.ui.set_status_hint(spans)
+  spans[#spans + 1] = { ZWSP, SUFFIX_STYLE }
+  local opts = session_id and { session = session_id } or nil
+  maki.ui.set_status_hint(spans, opts)
 end
 
 local engine = Engine.new()
 -- Loading the config touches the filesystem, which yields. Do it from an
 -- event or a command, never at module load time.
 local cfg = copy(DEFAULTS)
-local session_id = nil
 
 local function current_provider()
   local m = maki.model.get()
@@ -541,10 +498,10 @@ local function refresh_config()
   engine.provider = provider
 end
 
--- Stock Maki exposes no TextDelta/ThinkingDelta/ToolCallDelta autocmds, so the
--- only live signal is the session's running token usage. session.read updates
--- it at each round boundary; polling it keeps a multi-round turn moving
--- instead of freezing on the previous figure until TurnEnd.
+-- Stock Maki exposes no TextDelta/ThinkingDelta autocmds, so the only live
+-- signal is the session's running token usage. session.read updates it at
+-- each round boundary; polling it keeps a multi-round turn moving instead
+-- of freezing on the previous figure until TurnEnd.
 local poll_task = nil
 local poll_generation = 0
 
@@ -588,18 +545,36 @@ local function start_poll()
 end
 
 local function on_delta(ev)
+  if not engine.cfg.enabled then
+    return
+  end
   local data = ev.data
   if not data or (session_id and data.session_id ~= session_id) then
     return
   end
+  local first = not engine.saw_delta
   engine:record(data.text or "")
+  if first then
+    -- The deltas are strictly better than the round-boundary poll, so stop
+    -- paying for a session.read round trip every 250 ms.
+    stop_poll()
+  end
   render(engine, false)
 end
+
+maki.api.create_autocmd("TextDelta", { callback = on_delta })
+maki.api.create_autocmd("ThinkingDelta", { callback = on_delta })
+maki.api.create_autocmd("ToolCallDelta", { callback = on_delta })
 
 maki.api.create_autocmd("TurnStart", {
   callback = function(ev)
     session_id = ev.data and ev.data.session_id
     refresh_config()
+    if not engine.cfg.enabled then
+      stop_poll()
+      maki.ui.set_status_hint(nil)
+      return
+    end
     engine:reset(engine.cfg, engine.provider)
     stop_poll()
     start_poll()
@@ -608,12 +583,11 @@ maki.api.create_autocmd("TurnStart", {
   end,
 })
 
-maki.api.create_autocmd("TextDelta", { callback = on_delta })
-maki.api.create_autocmd("ThinkingDelta", { callback = on_delta })
-maki.api.create_autocmd("ToolCallDelta", { callback = on_delta })
-
 maki.api.create_autocmd("ToolStart", {
   callback = function(ev)
+    if not engine.cfg.enabled then
+      return
+    end
     local data = ev.data
     if not data or (session_id and data.session_id ~= session_id) then
       return
@@ -629,6 +603,9 @@ maki.api.create_autocmd("ToolStart", {
 
 maki.api.create_autocmd("ToolDone", {
   callback = function(ev)
+    if not engine.cfg.enabled then
+      return
+    end
     local data = ev.data
     if not data or (session_id and data.session_id ~= session_id) then
       return
@@ -641,9 +618,13 @@ maki.api.create_autocmd("ToolDone", {
 
 maki.api.create_autocmd("TurnEnd", {
   callback = function(ev)
+    if not engine.cfg.enabled then
+      return
+    end
     local data = ev.data or {}
     -- TurnStart only fires under the TUI. In `maki -p` the first event a
-    -- plugin sees is TurnEnd, so adopt its session instead of dropping it.
+    -- plugin sees is a delta or TurnEnd, so adopt its session instead of
+    -- dropping it.
     if session_id and data.session_id ~= session_id then
       return
     end
@@ -655,7 +636,7 @@ maki.api.create_autocmd("TurnEnd", {
   end,
 })
 
-maki.api.create_autocmd({ "TurnError", "SessionReset" }, {
+maki.api.create_autocmd({ "TurnError", "SessionReset", "SessionEnd" }, {
   callback = function()
     stop_poll()
     engine:stop()
@@ -666,7 +647,11 @@ maki.api.create_autocmd({ "TurnError", "SessionReset" }, {
 maki.api.create_autocmd("ModelChanged", {
   callback = function()
     refresh_config()
-    render(engine, true)
+    if engine.cfg.enabled then
+      render(engine, true)
+    else
+      maki.ui.set_status_hint(nil)
+    end
   end,
 })
 
@@ -675,15 +660,14 @@ local function show_config()
   local provider = current_provider() or "?"
   local lines = {
     "tps (provider: " .. provider .. ")",
+    "enabled=" .. tostring(cfg.enabled),
     "display=" .. cfg.display,
-    "icon=" .. cfg.icon,
     "window=" .. cfg.slidingWindow .. "ms",
     "interval=" .. cfg.updateInterval .. "ms",
     "count=" .. cfg.countStrategy,
     "end=" .. cfg.endTpsBehavior,
     "format=" .. tostring(cfg.formatDuration),
-    "thresholds=" .. cfg.thresholds.slow .. "/" .. cfg.thresholds.medium .. "/" .. cfg.thresholds.fast .. "/" .. cfg.thresholds.blazing,
-    "colors=" .. cfg.colors.slow .. "/" .. cfg.colors.medium .. "/" .. cfg.colors.fast .. "/" .. cfg.colors.blazing,
+    "live=" .. tostring(maki.uv.hrtime ~= nil and true or false),
   }
   maki.notify(table.concat(lines, "\n"), "info")
 end
@@ -723,12 +707,20 @@ maki.api.register_command({
       maki.notify(config_path() or "no config directory", "info")
       return
     end
-    if key == "display" and args[2] then
-      set_and_save("display", args[2])
+    if key == "on" or key == "off" then
+      set_and_save("enabled", key == "on")
+      if key == "on" then
+        render(engine, true)
+      else
+        stop_poll()
+        engine:stop()
+        maki.ui.set_status_hint(nil)
+      end
+      maki.notify("tps: " .. key, "info")
       return
     end
-    if key == "icon" then
-      set_and_save("icon", args[2] or "")
+    if key == "display" and args[2] then
+      set_and_save("display", args[2])
       return
     end
     if key == "window" and args[2] then
@@ -751,43 +743,8 @@ maki.api.register_command({
       set_and_save("formatDuration", args[2] == "on" or args[2] == "true")
       return
     end
-    if key == "threshold" and args[2] and args[3] then
-      local tier_name = args[2]
-      local value = tonumber(args[3])
-      if value and cfg.thresholds[tier_name] ~= nil then
-        cfg.thresholds[tier_name] = value
-        validate(cfg)
-        local ok, err = save_config(cfg)
-        if not ok then
-          maki.notify("tps: " .. (err or "save failed"), "warn")
-        else
-          refresh_config()
-          render(engine, true)
-        end
-      else
-        maki.notify("tps: threshold <slow|medium|fast|blazing> <number>", "warn")
-      end
-      return
-    end
-    if key == "color" and args[2] and args[3] then
-      local tier_name = args[2]
-      if cfg.colors[tier_name] ~= nil then
-        cfg.colors[tier_name] = args[3]
-        validate(cfg)
-        local ok, err = save_config(cfg)
-        if not ok then
-          maki.notify("tps: " .. (err or "save failed"), "warn")
-        else
-          refresh_config()
-          render(engine, true)
-        end
-      else
-        maki.notify("tps: color <slow|medium|fast|blazing> <style>", "warn")
-      end
-      return
-    end
     maki.notify(
-      "tps: /tps [reset|path|display tps|ttft|stats|full|icon X|window ms|interval ms|count direct|estimate|end average|last|format on|off|threshold tier n|color tier style]",
+      "tps: /tps [on|off|reset|path|display tps|ttft|stats|full|window ms|interval ms|count direct|estimate|end average|last|format on|off]",
       "info"
     )
   end,

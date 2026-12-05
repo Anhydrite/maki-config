@@ -16,3 +16,5 @@ session_read = true
 session_write = true
 # /compact (run through maki.api.run_command) needs agent.
 agent = true
+session_settings = true
+input = true

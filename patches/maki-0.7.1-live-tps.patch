@@ -1,0 +1,216 @@
+diff --git a/maki-lua/src/agent_autocmd.rs b/maki-lua/src/agent_autocmd.rs
+index 49e7740..4043874 100644
+--- a/maki-lua/src/agent_autocmd.rs
++++ b/maki-lua/src/agent_autocmd.rs
+@@ -27,6 +27,12 @@ pub enum HostEvent<'a> {
+     TurnStart {
+         text: &'a str,
+     },
++    TextDelta {
++        text: &'a str,
++    },
++    ThinkingDelta {
++        text: &'a str,
++    },
+     ToolStart {
+         tool_id: &'a str,
+         tool: &'a str,
+@@ -166,6 +172,8 @@ impl HostEventKind {
+     pub fn fields(self) -> EventFields {
+         let (content, metadata): (&'static [&'static str], &'static [&'static str]) = match self {
+             Self::TurnStart => (&["text"], &[]),
++            Self::TextDelta => (&["text"], &[]),
++            Self::ThinkingDelta => (&["text"], &[]),
+             Self::ToolStart => (&[], &["tool_id", "tool"]),
+             Self::ToolDone => (
+                 &["input"],
+@@ -236,7 +244,7 @@ pub fn dispatch(
+ /// would double count every budget and every tool the parent already reported,
+ /// and a subagent compacting would look like the main context shrank.
+ ///
+-/// This runs on every envelope, streaming deltas included, and almost all of
++/// This runs on every envelope, streaming deltas included, and most of
+ /// them map to nothing, so the event borrows and only a mapped one pays for
+ /// a payload.
+ pub fn host_event_for(event: &AgentEvent, subagent_bounded: bool) -> Option<HostEvent<'_>> {
+@@ -244,6 +252,8 @@ pub fn host_event_for(event: &AgentEvent, subagent_bounded: bool) -> Option<Host
+         return None;
+     }
+     match event {
++        AgentEvent::TextDelta { text } => Some(HostEvent::TextDelta { text }),
++        AgentEvent::ThinkingDelta { text } => Some(HostEvent::ThinkingDelta { text }),
+         AgentEvent::ToolStart(e) => Some(HostEvent::ToolStart {
+             tool_id: &e.id,
+             tool: &e.tool,
+@@ -373,6 +383,12 @@ mod tests {
+ 
+     fn every_event() -> Vec<AgentEvent> {
+         vec![
++            AgentEvent::TextDelta {
++                text: SAMPLE_TEXT.into(),
++            },
++            AgentEvent::ThinkingDelta {
++                text: SAMPLE_TEXT.into(),
++            },
+             AgentEvent::ToolStart(Box::new(ToolStartEvent {
+                 id: "t1".into(),
+                 tool: "bash".into(),
+@@ -447,6 +463,8 @@ mod tests {
+         static INPUT: Value = Value::Null;
+         match kind {
+             HostEventKind::TurnStart => HostEvent::TurnStart { text: SAMPLE_TEXT },
++            HostEventKind::TextDelta => HostEvent::TextDelta { text: SAMPLE_TEXT },
++            HostEventKind::ThinkingDelta => HostEvent::ThinkingDelta { text: SAMPLE_TEXT },
+             HostEventKind::ToolStart => HostEvent::ToolStart {
+                 tool_id: SAMPLE_TEXT,
+                 tool: SAMPLE_TEXT,
+diff --git a/maki-lua/src/api/autocmd.rs b/maki-lua/src/api/autocmd.rs
+index 6947755..4eb248d 100644
+--- a/maki-lua/src/api/autocmd.rs
++++ b/maki-lua/src/api/autocmd.rs
+@@ -231,7 +231,8 @@ fn parse_string_or_seq(value: Value, what: &str) -> LuaResult<Vec<String>> {
+ /// Listen for one or more events. Returns an id you can pass to
+ /// `del_autocmd` later to remove the listener.
+ ///
+-/// Built-in events fired by the host: `"TurnStart"`, `"TurnEnd"`,
++/// Built-in events fired by the host: `"TurnStart"`, `"TextDelta"`,
++/// `"ThinkingDelta"`, `"TurnEnd"`,
+ /// `"TurnError"`, `"ToolStart"`, `"ToolDone"`, `"AutoCompacting"`,
+ /// `"CompactionDone"`, `"PlanReady"`, `"SessionReset"`, `"SessionEnd"`,
+ /// `"SessionFocusChanged"`, `"SessionStatusChanged"`, `"SessionTitleChanged"`,
+@@ -251,6 +252,10 @@ fn parse_string_or_seq(value: Value, what: &str) -> LuaResult<Vec<String>> {
+ ///   and `data.input`, the input after every `tool.*.input` layer. A call
+ ///   that never ran, like a cancelled one, has neither.
+ /// - `"TurnStart"`: `data.text`, the message that started the turn.
++/// - `"TextDelta"`, `"ThinkingDelta"`: `data.text`, the piece of the answer
++///   or of the reasoning the model just streamed. They fire many times per
++///   second, so a handler that redraws should throttle itself. Subagent
++///   deltas stay quiet, like every other subagent event.
+ /// - `"TurnEnd"`: `data.reason` (`"finished"`, `"max_tokens"`,
+ ///   `"max_turns"`, `"cancelled"`, or `"dropped"` when an
+ ///   `agent.user_message` layer refused the message), `data.usage` (four
+@@ -325,7 +330,8 @@ fn parse_string_or_seq(value: Value, what: &str) -> LuaResult<Vec<String>> {
+ ///
+ /// Conversation content needs the `session_read` permission. Without it a
+ /// host event still arrives, carrying only its metadata fields:
+-/// `"TurnStart"` without `data.text`, `"ToolDone"` without `data.input`,
++/// `"TurnStart"` without `data.text`, `"TextDelta"` and `"ThinkingDelta"`
++/// with no `data.text` at all, `"ToolDone"` without `data.input`,
+ /// `"CompactionDone"` without `data.summary`, and `"InputChanged"` without
+ /// `data.text`. Maki warns once per plugin and event, naming what was left
+ /// out. Events a plugin fires under its own names arrive as fired.
+diff --git a/maki-lua/src/api/uv.rs b/maki-lua/src/api/uv.rs
+index 87db1bf..365ffd2 100644
+--- a/maki-lua/src/api/uv.rs
++++ b/maki-lua/src/api/uv.rs
+@@ -26,6 +26,24 @@ fn os_homedir(_lua: &Lua) -> LuaResult<Option<String>> {
+     Ok(maki_storage::paths::home().and_then(|p| p.to_str().map(String::from)))
+ }
+ 
++/// Return a monotonic high-resolution timestamp in nanoseconds. Like
++/// `vim.uv.hrtime`.
++///
++/// The epoch is arbitrary, so a reading only means something next to another
++/// one. It never goes backwards, which is what a live rate needs.
++///
++/// @return (integer) Nanoseconds from an arbitrary fixed point.
++/// @example
++/// local start = maki.uv.hrtime()
++/// -- ...
++/// local elapsed_ms = (maki.uv.hrtime() - start) / 1e6
++#[lua_fn]
++fn hrtime(_lua: &Lua) -> LuaResult<u64> {
++    static START: std::sync::LazyLock<std::time::Instant> =
++        std::sync::LazyLock::new(std::time::Instant::now);
++    Ok(START.elapsed().as_nanos() as u64)
++}
++
+ /// Look up the environment variable {name}. Like `vim.uv.os_getenv`.
+ /// Returns nil when the variable is not set.
+ ///
+@@ -52,6 +70,6 @@ lua_table! {
+     /// local home = maki.uv.os_homedir()
+     /// ```
+     "maki.uv" => pub(crate) fn create_uv_table(perms: &PluginPermissions), DOCS [
+-        cwd(perms), os_homedir(perms), os_getenv(perms),
++        cwd(perms), os_homedir(perms), os_getenv(perms), hrtime(),
+     ]
+ }
+diff --git a/plugins/maki.d.luau b/plugins/maki.d.luau
+index 0073fc9..21e4680 100644
+--- a/plugins/maki.d.luau
++++ b/plugins/maki.d.luau
+@@ -225,6 +225,7 @@ declare maki: {
+     cwd: @checked () -> (string?),
+     os_homedir: @checked () -> (string?),
+     os_getenv: @checked (name: string) -> (string?),
++    hrtime: @checked () -> (number),
+   },
+   yaml: {
+     encode: @checked (value: any) -> (string?, string?),
+diff --git a/site/docs/content/lua-api/_index.md b/site/docs/content/lua-api/_index.md
+index 9d1fa39..211ea4b 100644
+--- a/site/docs/content/lua-api/_index.md
++++ b/site/docs/content/lua-api/_index.md
+@@ -880,7 +880,8 @@ maki.api.create_autocmd({event}, {opts})
+ Listen for one or more events. Returns an id you can pass to
+ `del_autocmd` later to remove the listener.
+ 
+-Built-in events fired by the host: `"TurnStart"`, `"TurnEnd"`,
++Built-in events fired by the host: `"TurnStart"`, `"TextDelta"`,
++`"ThinkingDelta"`, `"TurnEnd"`,
+ `"TurnError"`, `"ToolStart"`, `"ToolDone"`, `"AutoCompacting"`,
+ `"CompactionDone"`, `"PlanReady"`, `"SessionReset"`, `"SessionEnd"`,
+ `"SessionFocusChanged"`, `"SessionStatusChanged"`, `"SessionTitleChanged"`,
+@@ -900,6 +901,10 @@ name the session now running or focused. What each event adds:
+   and `data.input`, the input after every `tool.*.input` layer. A call
+   that never ran, like a cancelled one, has neither.
+ - `"TurnStart"`: `data.text`, the message that started the turn.
++- `"TextDelta"`, `"ThinkingDelta"`: `data.text`, the piece of the answer
++  or of the reasoning the model just streamed. They fire many times per
++  second, so a handler that redraws should throttle itself. Subagent
++  deltas stay quiet, like every other subagent event.
+ - `"TurnEnd"`: `data.reason` (`"finished"`, `"max_tokens"`,
+   `"max_turns"`, `"cancelled"`, or `"dropped"` when an
+   `agent.user_message` layer refused the message), `data.usage` (four
+@@ -974,7 +979,8 @@ name the session now running or focused. What each event adds:
+ 
+ Conversation content needs the `session_read` permission. Without it a
+ host event still arrives, carrying only its metadata fields:
+-`"TurnStart"` without `data.text`, `"ToolDone"` without `data.input`,
++`"TurnStart"` without `data.text`, `"TextDelta"` and `"ThinkingDelta"`
++with no `data.text` at all, `"ToolDone"` without `data.input`,
+ `"CompactionDone"` without `data.summary`, and `"InputChanged"` without
+ `data.text`. Maki warns once per plugin and event, naming what was left
+ out. Events a plugin fires under its own names arrive as fired.
+@@ -8669,6 +8675,30 @@ Requires the `env` [plugin permission](#plugin-permissions).
+ local editor = maki.uv.os_getenv("EDITOR") or "vi"
+ ```
+ 
++---
++
++### `maki.uv.hrtime()` {#maki-uv-hrtime}
++
++```lua
++maki.uv.hrtime()
++```
++
++Return a monotonic high-resolution timestamp in nanoseconds. Like
++`vim.uv.hrtime`.
++
++The epoch is arbitrary, so a reading only means something next to another
++one. It never goes backwards, which is what a live rate needs.
++
++**Returns:** (`integer`) Nanoseconds from an arbitrary fixed point.
++
++**Example:**
++
++```lua
++local start = maki.uv.hrtime()
++-- ...
++local elapsed_ms = (maki.uv.hrtime() - start) / 1e6
++```
++
+ 
+ ## maki.yaml {#maki-yaml}
+ 

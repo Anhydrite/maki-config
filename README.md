@@ -13,7 +13,7 @@ rules, and Lua plugins. Clone it on a new machine and you get everything back.
 | `pack-lock.json` | Pins the external `stress-test-user-feature` skill package |
 | `lua/relance.lua` | `/relance`: auto-relaunch driven by the project's `suivi.md` |
 | `lua/ocgo.lua` | `ocgo` provider: OpenCode Go + the DeepSeek V4 thinking-mode fix |
-| `lua/tps.lua` | Last-turn output speed (`tok/s`) under the chat input |
+| `lua/tps.lua` | Live output speed (`tok/s`) under the chat input, off by default (`/tps on`) |
 | `lua/autocompact.lua` | Auto-compaction at 30% of the context window, and an automatic resume afterwards |
 | `lua/jobs.lua` | Managed background jobs (`bg_run`, `bg_status`, `bg_logs`, `bg_wait`, `bg_kill`) and `/jobs` |
 | `lua/handoff.lua` | `/handoff`: one feature at a time, targeted tests only, human validation |
@@ -120,25 +120,32 @@ queried from `GET /zen/go/v1/usage`:
 Each row shows the percentage used and when it resets. The modal also keeps
 Maki's own session totals and per-model breakdown.
 
-`lua/tps.lua` reports the last turn's output speed (`42.3 tok/s`) in the hint
-line under the chat input. It adapts to the Maki build it runs on:
+`lua/tps.lua` reports the output speed (`42.3 tok/s`) in the hint line under
+the chat input. The figure is bold, has no icon and no color, keeps a fixed
+width so it does not jump, and refreshes every 100 ms while the model streams.
+It adapts to the Maki build it runs on:
 
-- On a build that fires the `TextDelta`, `ThinkingDelta` and `ToolCallDelta`
-  autocmds and exposes `maki.uv.hrtime`, it shows a live rate while the model
-  streams, pauses during tools, and reconciles the exact figure from
-  `TurnEnd.usage.output_tokens`.
+- On a build that fires the `TextDelta` and `ThinkingDelta` autocmds and
+  exposes `maki.uv.hrtime` (the patched 0.7.1 binary installed on this
+  machine), it shows a live rate from the deltas themselves, pauses during
+  tools, and reconciles the exact figure from `TurnEnd.usage.output_tokens`.
+  This is the pi-token-speed behavior: a 1 s sliding window over the streamed
+  tokens, with a 100 ms refresh.
 - On a stock build (Maki 0.7.1 as released), those events and `hrtime` do not
   exist. It polls `maki.session.read().usage.output_tokens` every 250 ms while
   a turn runs, so a multi-round turn (tool calls included) keeps moving; the
   provider only updates that count at round boundaries, so a single streaming
-  answer still lands on its figure at `TurnEnd`. The turn average is wall time
-  from `TurnStart` minus the time tools ran (`ToolDone.duration_ms`), and the
-  exact count is reconciled from `TurnEnd.usage.output_tokens`. `os.time()` has
-  one-second resolution, so very short turns read rough. Before a turn has
-  produced any token the hint stays empty rather than flashing `0.0 tok/s`.
+  answer still lands on its figure at `TurnEnd`. `os.time()` has one-second
+  resolution, so very short turns read rough. Before a turn has produced any
+  token the hint stays empty rather than flashing `0.0 tok/s`.
 
-Installing `maki-config` on a fresh Maki therefore works without patching the
-core; the live mode lights up automatically when the core provides it.
+Live mode needs two additions to the core, both in the patched binary:
+`TextDelta`/`ThinkingDelta` host events carrying `data.text`, and
+`maki.uv.hrtime()` (monotonic nanoseconds). The patch is kept at
+`patches/maki-0.7.1-live-tps.patch` (apply it to a v0.7.1 checkout, then
+`cargo build --release`). The stock binary is kept at
+`~/.local/bin/maki-0.7.1-stock`; restore it with `mv` to go back. A new
+`maki` binary only takes effect after restarting Maki, not after `/reload`.
 
 ## Auto-compaction
 
