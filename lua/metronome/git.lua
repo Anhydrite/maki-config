@@ -499,7 +499,7 @@ end
 -- `git worktree add` then refuses the path as "already registered" while
 -- `rev-parse` fails on the missing directory. Pruning is what lets a task
 -- re-attach after its worktree was removed.
-function M.worktree_prune(repo, opts)
+local function worktree_prune(repo, opts)
   opts = opts or {}
   local args = { "git", "-C", repo, "worktree", "prune" }
   if opts.dry_run then
@@ -1391,7 +1391,7 @@ function M.clear_residue(repo, residue, opts)
     -- whose checkout is gone, because prune would take that one down with the
     -- strays. The dead entries that *are* removable went by name above.
     if opts.prune ~= false and residue_prune_safe(repo, opts) then
-      local pruned, perr = M.worktree_prune(repo)
+      local pruned, perr = worktree_prune(repo)
       if pruned then
         report.pruned = true
       else

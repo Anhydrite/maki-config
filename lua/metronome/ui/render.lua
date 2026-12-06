@@ -147,9 +147,8 @@ function M.short_id(id)
 end
 
 -- The retry bound the panel assumes when the task carries no `retry_action`
--- projection (a raw state task, not a `metronome_status` view). It mirrors
--- recover.DEFAULTS.max_attempts; the panel stays pure and does not require the
--- policy module.
+-- projection (a raw state task, not a `metronome_status` view). The engine's
+-- own bound is three attempts; the panel stays pure and only displays it.
 local DEFAULT_MAX_ATTEMPTS = 3
 
 -- A failure row must name the cause and what will happen next, not only repeat
@@ -176,9 +175,11 @@ local function failure_detail(task)
   end
   local action = retry and retry.action or nil
   if action == nil and failure then
-    -- The panel usually gets the raw task, not the status projection: replay
-    -- the policy's rule (transient and under the bound resumes alone).
-    if failure.transient == true and attempts < max then
+    -- The panel usually gets the raw task, not the status projection: a
+    -- planned deadline is the engine saying a retry will happen, so display it
+    -- instead of deciding whether waiting helps.
+    if (tonumber(failure.next_retry_at) or tonumber(failure.next_attempt_at))
+        and attempts < max then
       action = "auto_retry"
     else
       action = "human"

@@ -127,12 +127,12 @@ local function now_iso()
   return os.date("!%Y-%m-%dT%H:%M:%SZ")
 end
 
--- The exact keys a persisted failure may carry. `recover.record` builds the
--- diagnosis and also carries `retryable`/`remediable`, which belong to the
--- decision it feeds, not to the task: the task schema pins the failure object
--- to these eight fields with additionalProperties = false. Filtering here is
--- what keeps any caller — recover, a test, the panel — from writing a journal
--- the schema refuses.
+-- The exact keys a persisted failure may carry. The engine's typed failure
+-- also carries `retryable`/`remediable`, which belong to the decision it feeds,
+-- not to the task: the task schema pins the failure object to these eight
+-- fields with additionalProperties = false. Filtering here is what keeps any
+-- caller — the engine, a test, the panel — from writing a journal the schema
+-- refuses.
 local FAILURE_KEYS = {
   "cause",
   "message",
@@ -768,6 +768,76 @@ function M.failure_of(task)
     return nil
   end
   return failure
+end
+
+-- Review escalation and its fresh budget --------------------------------------
+
+-- Is this task's failure a review escalation? The engine types two causes:
+-- `review_escalated` (exhausted safety budget) and `review_stuck` (a finding
+-- that survived its correction, relaunchable but never silently retried). A
+-- legacy shape counts too: a stored round at its budget AND a review phase or
+-- the escalation wording. A task that merely reached its round count is not one.
+function M.is_review_escalation(task)
+  if type(task) ~= "table" then
+    return false
+  end
+  local failure = type(task.failure) == "table" and task.failure or nil
+  if failure and (failure.cause == "review_stuck" or failure.cause == "review_escalated") then
+    return true
+  end
+
+  local review = type(task.review) == "table" and task.review or {}
+  local round = tonumber(review.round)
+  local max_rounds = tonumber(review.max_rounds)
+  if round == nil or max_rounds == nil or round < max_rounds then
+    return false
+  end
+  if failure and failure.phase == "review" then
+    return true
+  end
+  local text = tostring(
+    (failure and (failure.message or failure.reason)) or task.failure_reason or task.reason or ""
+  ):lower()
+  return text:find("review escalated", 1, true) ~= nil
+end
+
+-- The fresh review budget a relaunch grants an escalated task: the counter goes
+-- back to 0 with the move to `running`, the last findings stay as the
+-- implementer's feedback, and the reset carries an auditable note. nil when the
+-- task was not escalated by its review; no I/O.
+function M.review_budget_reset(task)
+  if not M.is_review_escalation(task) then
+    return nil
+  end
+  local previous = type(task.review) == "table" and task.review or nil
+  if previous == nil then
+    return nil
+  end
+  local round = tonumber(previous.round)
+  local max_rounds = tonumber(previous.max_rounds)
+  if round == nil or max_rounds == nil or max_rounds < 1 then
+    return nil
+  end
+  round = math.floor(round)
+  max_rounds = math.floor(max_rounds)
+
+  local review = {}
+  for key, value in pairs(previous) do
+    review[key] = value
+  end
+  review.round = 0
+  review.max_rounds = max_rounds
+
+  local note = string.format(
+    "review.round %d -> 0: review budget %d granted, findings kept as implementer feedback",
+    round, max_rounds
+  )
+  return {
+    review = review,
+    previous_round = round,
+    max_rounds = max_rounds,
+    note = note,
+  }
 end
 
 -- The last checkpoint written before an implementation turn, or nil. That sha

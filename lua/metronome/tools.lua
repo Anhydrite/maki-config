@@ -1,22 +1,19 @@
 -- Tool surface for Metronome.
 --
--- The eight tools the conductor drives the pipeline with. They are thin
--- adapters: every definition is a maki tool spec without a handler, and every
--- call is forwarded to an injected runtime table. The runtime itself is the
--- pipeline wiring (REQ-39); this module never implements a step, it only
--- shapes the input, guards the call, and formats the answer so a handler can
--- never raise into maki.
+-- The seven tools the conductor drives the engine with. A definition carries
+-- no handler on purpose: `definitions()` is pure data, and `register` is what
+-- copies a spec and attaches the forwarding handler. Each name is kept from the
+-- old surface, and each call is answered by the engine CLI: `tick` decides what
+-- starts, `board --json` says where it stands, `send` wakes a session and the
+-- annex names a typed failure.
 
 local M = {}
 
--- The eight tools, in the order the system prompt lists them. A definition
--- carries no handler on purpose: `definitions()` is pure data, and `register`
--- is what copies a spec and attaches the forwarding handler.
 function M.definitions()
   return {
     {
       name = "metronome_submit",
-      description = "Create an intent from an intention and start qualification. Call it as soon as the request is clear, with the intention verbatim: do not explore, read or analyze the repository first — the qualifier does that. Returns at once with queued=true; qualification (a git fetch plus the qualifier session) runs in the background. Call metronome_status to read the created tasks, or wait for the questions to arrive in chat. Set wait=true only when you must block until the qualifier returns the tasks.",
+      description = "Create an intent from an intention and start qualification. Call it as soon as the request is clear, with the intention verbatim: do not explore, read or analyze the repository first — the qualifier does that. The qualified plan is written to .metronome/plan.json and metronome tick starts what it can; this decides nothing itself.",
       permission = "run",
       schema = {
         type = "object",
@@ -28,11 +25,11 @@ function M.definitions()
           complexity = {
             type = "string",
             enum = { "auto", "fast", "full" },
-            description = "Leave it at `auto` unless the user explicitly asks for `fast` or `full`. Do not read the repository to choose it: `auto` lets Metronome decide from the wording, and a wrong guess costs less than an analysis turn.",
+            description = "Leave it at `auto` unless the user explicitly asks for `fast` or `full`. Do not read the repository to choose it.",
           },
           wait = {
             type = "boolean",
-            description = "Block until qualification returns (true), or return immediately with queued=true (false, the default).",
+            description = "Accepted for compatibility; qualification always runs before submit returns.",
           },
         },
         required = { "intention" },
@@ -40,7 +37,7 @@ function M.definitions()
     },
     {
       name = "metronome_status",
-      description = "Read the state of all tasks, or the detail of one task by id.",
+      description = "Read where every task stands, or one task in detail, from `metronome board --json` and its annex.",
       permission = "fs_read",
       schema = {
         type = "object",
@@ -54,7 +51,7 @@ function M.definitions()
     },
     {
       name = "metronome_answer",
-      description = "Deliver answers to the pending question round.",
+      description = "Deliver answers to the pending question round; they are written into the plan's acceptance and the parked sessions are woken.",
       permission = "run",
       schema = {
         type = "object",
@@ -70,7 +67,7 @@ function M.definitions()
     },
     {
       name = "metronome_retry",
-      description = "Restart a failed, stalled or abandoned task from its last stable phase. The worktree, branch, checkpoints and transcript are kept, and an open PR is reused instead of being closed and recreated.",
+      description = "Restart a failed, stalled or abandoned task from its last stable phase: wakes its parked session and runs one `metronome tick` pass. The worktree, branch, checkpoints and transcript are kept.",
       permission = "run",
       schema = {
         type = "object",
@@ -84,105 +81,64 @@ function M.definitions()
       },
     },
     {
-      name = "metronome_abandon",
-      description = "Archive a task, then prune its pull request and branches: abandoning a task is what authorizes prune to clean its work.",
+      name = "metronome_proceed",
+      description = "Run one `metronome tick` pass: start what is ready, mark what is dead, and report what waits. Set deliver=true to push what is green, merge=true to also merge it.",
       permission = "run",
       schema = {
         type = "object",
         properties = {
-          id = {
-            type = "string",
-            description = "Task id to archive.",
+          deliver = {
+            type = "boolean",
+            description = "Push the branches of tasks that are done with green checks and have no PR yet.",
           },
-        },
-        required = { "id" },
-      },
-    },
-    {
-      name = "metronome_prune",
-      description = "Reconcile GitHub with the journal. It cleans only tasks that were explicitly abandoned (metronome_abandon / metronome_stop / metronome_delete) or that are gone from the journal, and only those: every non-terminal task (running, verifying, reviewing, merging, ready, qualifying, failed, stalled) is preserved whole — remote branch, open PR and checkpoints. A failed task is retryable by construction, so its PR stays open and metronome_retry reuses it. The report names the reason per task: kept (failed, retryable), kept (in progress), deleted (abandoned) or deleted (gone), with the matching closed (reason) entries for PRs.",
-      permission = "run",
-      schema = { type = "object", properties = {} },
-    },
-    {
-      name = "metronome_stop",
-      description = "Stop an in-flight task: cancel its session and park it as abandoned with a reason. The task can be restarted with metronome_retry. Its pull request and branches are pruned automatically, because stop is an explicit abandonment.",
-      permission = "run",
-      schema = {
-        type = "object",
-        properties = {
-          id = {
-            type = "string",
-            description = "Task id to stop.",
+          merge = {
+            type = "boolean",
+            description = "Also merge the delivered pull requests (implies deliver).",
           },
-        },
-        required = { "id" },
-      },
-    },
-    {
-      name = "metronome_delete",
-      description = "Remove a task from the panel and status, then clean up its open PR and branches in the background: a deleted task is gone from the journal, which is the other cleanup trigger. A snapshot is kept in the archive; the journal keeps the history.",
-      permission = "run",
-      schema = {
-        type = "object",
-        properties = {
-          id = {
-            type = "string",
-            description = "Task id to delete.",
-          },
-        },
-        required = { "id" },
-      },
-    },
-    {
-      name = "metronome_archive",
-      description = "List the snapshots kept for deleted tasks: id, title, status, archived_at and the snapshot path.",
-      permission = "fs_read",
-      schema = { type = "object", properties = {} },
-    },
-    {
-      name = "metronome_calibrate",
-      description = "Analyze the repository and generate review-rules.md.",
-      permission = "run",
-      schema = {
-        type = "object",
-        properties = {
           dry_run = {
             type = "boolean",
-            description = "Analyze and report without writing review-rules.md.",
+            description = "Rehearse the pass: report what would start, change nothing.",
           },
         },
       },
     },
     {
-      name = "metronome_config",
-      description = "Read the project configuration, or update it. Pass answers to change settings; they are merged with the config on disk, so changing one model does not reset the checks or the merge/deploy policy.",
-      -- The handler writes the fixed project config path through the plugin,
-      -- which holds fs_write. The tool itself declares fs_read: maki requires a
-      -- schema `mutable_path` for fs_write, and the path is not model-supplied.
+      name = "metronome_logs",
+      description = "Read the tail of the newest turn log the engine wrote for a task.",
       permission = "fs_read",
       schema = {
         type = "object",
         properties = {
-          answers = {
-            type = "object",
-            description = "Configuration keys to change (for example implementer_model), merged with the current config.",
-            additionalProperties = { type = "string" },
-          },
-        },
-      },
-    },
-    {
-      name = "metronome_panel",
-      description = "Open, close or toggle the live panel.",
-      permission = "fs_read",
-      schema = {
-        type = "object",
-        properties = {
-          action = {
+          id = {
             type = "string",
-            enum = { "open", "close", "toggle" },
-            description = "Panel action. Defaults to toggle.",
+            description = "Task id whose turn log to read.",
+          },
+          tail = {
+            type = "number",
+            description = "How many trailing lines to keep (default 80).",
+          },
+        },
+        required = { "id" },
+      },
+    },
+    {
+      name = "metronome_wait",
+      description = "Poll `metronome board --json` until the task (or every task) reaches a terminal phase, or the bounded timeout expires.",
+      permission = "fs_read",
+      schema = {
+        type = "object",
+        properties = {
+          id = {
+            type = "string",
+            description = "Task id to wait for. Omit to wait for every task.",
+          },
+          timeout_secs = {
+            type = "number",
+            description = "Maximum seconds to wait (default 30).",
+          },
+          interval_secs = {
+            type = "number",
+            description = "Seconds between two board reads (default 2).",
           },
         },
       },

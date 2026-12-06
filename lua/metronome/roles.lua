@@ -104,7 +104,24 @@ end
 -- The global prompt sets the shared rules; the role prompt adds what that
 -- role does. Both are required: a role running with only half its
 -- instructions is worse than one that refuses to start.
-function M.compose_prompt(prompts_dir, role)
+-- `.metronome/prompts.json` frames a role: a prefix and a suffix, global or per
+-- role, wrapping the markdown without replacing it. Absent or unreadable frames
+-- nothing, so a repository that does not carry the file keeps the plain prompts.
+function M.frame(repo_dir, role)
+  if type(repo_dir) ~= "string" or repo_dir == "" then return {} end
+  local text = fs.read(fs.joinpath(repo_dir, ".metronome/prompts.json"))
+  if not text then return {} end
+  local ok, decoded = pcall(maki.json.decode, text)
+  if not ok or type(decoded) ~= "table" then return {} end
+  local specific = type(decoded.roles) == "table" and decoded.roles[role] or nil
+  specific = type(specific) == "table" and specific or {}
+  local function pick(key)
+    return specific[key] or decoded[key]
+  end
+  return { prefix = pick("prefix"), suffix = pick("suffix") }
+end
+
+function M.compose_prompt(prompts_dir, role, repo_dir)
   local global, gerr = M.load_prompt(prompts_dir, "_global")
   if not global then
     return nil, gerr
@@ -113,7 +130,13 @@ function M.compose_prompt(prompts_dir, role)
   if not specific then
     return nil, serr
   end
-  return global:gsub("%s+$", "") .. "\n\n" .. specific
+  local text = global:gsub("%s+$", "") .. "\n\n" .. specific
+  local frame = M.frame(repo_dir, role)
+  local prefix = type(frame.prefix) == "string" and frame.prefix:match("%S") and frame.prefix or nil
+  local suffix = type(frame.suffix) == "string" and frame.suffix:match("%S") and frame.suffix or nil
+  if prefix then text = prefix:gsub("%s+$", "") .. "\n\n" .. text end
+  if suffix then text = text:gsub("%s+$", "") .. "\n\n" .. suffix end
+  return text
 end
 
 -- Resolution ----------------------------------------------------------------
@@ -181,12 +204,12 @@ end
 
 -- Build the argument table maki.agent.session expects, with the prompt
 -- already composed and the thinking clamped to the parent's ceiling.
-function M.session_opts(config, role, prompts_dir, parent_thinking)
+function M.session_opts(config, role, prompts_dir, parent_thinking, repo_dir)
   local resolved, err = M.resolve(config, role)
   if not resolved then
     return nil, err
   end
-  local prompt, perr = M.compose_prompt(prompts_dir, role)
+  local prompt, perr = M.compose_prompt(prompts_dir, role, repo_dir)
   if not prompt then
     return nil, perr
   end

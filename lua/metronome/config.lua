@@ -187,10 +187,38 @@ local function validate_role(name, spec, problems)
   end
 end
 
+-- The repository root a `.metronome/config.toml` implies: the directory that
+-- contains `.metronome/`. A config carried by the checkout may omit
+-- `project.repo`; anywhere else, the key has to be named because there is no
+-- root to derive from.
+local function config_repo_root(path)
+  if type(path) ~= "string" or path == "" then
+    return nil
+  end
+  local resolved = path
+  if resolved:sub(1, 1) ~= "/" then
+    local ok, cwd = pcall(function()
+      return maki.uv.cwd()
+    end)
+    if ok and type(cwd) == "string" and cwd ~= "" then
+      resolved = maki.fs.joinpath(cwd, resolved)
+    end
+  end
+  local dir = resolved:match("^(.*)/[^/]*$")
+  if not dir then
+    return nil
+  end
+  local parent, leaf = dir:match("^(.*)/([^/]+)$")
+  if leaf ~= ".metronome" then
+    return nil
+  end
+  return parent == "" and "/" or parent
+end
+
 -- Check a parsed config and return it with defaults applied, or a list of
 -- problems. Every problem names the field, because "invalid config" alone
 -- sends the user hunting.
-function M.validate(config)
+function M.validate(config, config_path)
   local problems = {}
 
   if type(config) ~= "table" then
@@ -201,7 +229,15 @@ function M.validate(config)
   if type(project) ~= "table" then
     problems[#problems + 1] = "project section is missing"
   else
-    if type(project.repo) ~= "string" or project.repo:sub(1, 1) ~= "/" then
+    if project.repo == nil then
+      local root = config_repo_root(config_path)
+      if root then
+        project.repo = root
+      else
+        problems[#problems + 1] =
+          "project.repo is missing: name an absolute path, or keep the config in .metronome/"
+      end
+    elseif type(project.repo) ~= "string" or project.repo:sub(1, 1) ~= "/" then
       problems[#problems + 1] = "project.repo must be an absolute path"
     end
     if type(project.base_ref) ~= "string" or project.base_ref == "" then
@@ -336,7 +372,7 @@ function M.load(path)
   if not ok then
     return nil, { tostring(parsed) }
   end
-  return M.validate(parsed)
+  return M.validate(parsed, path)
 end
 
 return M
