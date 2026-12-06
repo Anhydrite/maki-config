@@ -193,6 +193,35 @@ answers with `metronome answer --task T-… --text "EUR"`, and the next turn's p
 carries the answer. Never invent the answer, and never report progress while a
 question is open: an unanswered question is the task's state.
 
+## An operation is not a change
+
+Some intentions are not code: rename a customer's machine, rotate a secret, drain a
+node, debug a live host. Nothing to diff, nothing to review, nothing to merge --
+so they get `kind: "ops"`, a `command`, and no `files` and no `checks`:
+
+```json
+{"id": "T-ops-20261206-0001", "title": "rename bernard's machine asd to olivier",
+ "kind": "ops",
+ "acceptance": ["the machine answers as olivier and its old name is gone"],
+ "command": "anhywhere rename asd olivier"}
+```
+
+- `plan check` accepts it without files or checks, and refuses an ops task with
+  no `command`, or an unknown `kind`, by name.
+- `tick` gives it **no worktree and no branch**: the turn runs in the repository
+  as it stands, and the prompt says so -- an operation does not commit.
+- The `command` is the proof. The engine runs it after the turn and records its
+  output as the evidence (`<state>/checks/<task>.json`), green or red, exactly
+  like a code task's checks.
+- `review`, `deliver` and `converge check` refuse it by name: there is no diff to
+  read and no branch to push. A green report is the end of the task.
+- The board marks the row `[ops]` so nobody waits for a merge that will not come.
+
+An ops task earns its sheet the same way a code task does: one operation, one
+acceptance a human would recognise, and a command whose exit code is the truth.
+If the operation cannot be undone, ask first -- `metronome ask` parks it until a
+human answers.
+
 ## One review, then deployment
 
 ```bash
