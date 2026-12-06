@@ -8,6 +8,32 @@ allowed-tools: "Bash,Read,Edit,Write"
 
 # Driving the Metronome engine
 
+## Dispatch, then stop
+
+The agents run in their own tmux sessions. Your turn does not have to survive
+theirs, and it must not wait for them. One pass starts the work; the work
+continues whether you are here or not, and the human comes back to the board.
+
+```
+dispatch, report the board as it stands, stop. That is the whole job.
+```
+
+**Never wait for a task.** The following are forbidden in your turn, every one
+of them, because each one makes the human wait for a machine:
+
+- `sleep`, in any form: `sleep 10`, `while …; do sleep …; done`,
+  `for i in $(seq 1 28); do sleep 10; … done`, `timeout … sleep …`.
+- `metronome status --watch`, `metronome daemon`, or any loop that re-reads the
+  board until a phase changes.
+- a second `metronome tick` called only to see whether the first one finished.
+
+After `metronome tick`, run `metronome board` **once**, report the rows exactly
+as they are (`running`, `queued`, `blocked`, `done`), say that the agents keep
+going without you, and end the turn. "Running" is a complete answer: it is not
+an invitation to wait. A `tick --deliver-merge` already pushes, opens and merges
+what is green; a later `tick` picks up whatever finished in the meantime, and
+only a new human message should make you call it.
+
 You do not write pipeline code and you do not hold the state in your head. The
 engine holds it: a plan in the repository, one annex per agent, one tmux session
 per agent. Your job is to call the engine and tell the truth it returns.
@@ -249,7 +275,9 @@ id. Pass `--task T-…` only to attach the shipment to one task.
   decides: a `quota`/`timeout`/`network` cause carries `next_attempt_at` and `tick`
   wakes the parked session then; `unknown`, `blocked` and `dead` mean a human --
   say what you changed before you touch it.
-- **Never poll with `sleep`** in a foreground turn: `board` answers instantly, and
+- **Never wait for the pipeline.** No `sleep`, no `for i in $(seq …)`, no
+  `status --watch`, no `daemon` in a turn you were asked to dispatch from: `board`
+  answers instantly, and
   the loop is `tick`/`daemon`'s business, not yours.
 - **Never kill a session to "free" a slot.** `tick` declares a vanished session
   `dead` and frees the slot, which is the only path that keeps the annex honest.
