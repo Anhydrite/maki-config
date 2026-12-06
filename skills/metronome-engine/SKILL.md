@@ -74,6 +74,7 @@ metronome doctor                     # is a fresh session enough? every gap is n
 metronome plan check                 # is .metronome/plan.json sound?
 metronome board                      # where is every task? (text)
 metronome board --json               # the same, for a script
+metronome wait --task T-…            # for a human: returns when the task stops
 metronome status --watch --interval 2   # the board again and again, read-only
 metronome dispatch "one sentence"    # sentence -> sheet -> plan check -> tick
 metronome tick --max-parallel 2      # one drain pass: start, dead, wait
@@ -285,6 +286,20 @@ An ops task earns its sheet the same way a code task does: one operation, one
 acceptance a human would recognise, and a command whose exit code is the truth.
 If the operation cannot be undone, ask first -- `metronome ask` parks it until a
 human answers.
+
+## When the human wants to be told
+
+Nothing calls back into a session, and nothing should: a turn that waits on a
+machine is a session held hostage. What a human needs is a command *they* run in
+*their* terminal, which returns when the answer exists:
+
+```bash
+metronome wait --task T-… --timeout 600   # prints each phase change, exits on done/blocked
+```
+
+Exit `0` means done, `1` means blocked (the question is printed) or dead, `2` means
+still moving at the timeout. It sleeps inside the process, never in your turn: an
+agent uses it to fake nothing, a human uses it to stop refreshing a board.
 
 ## One review, then deployment
 

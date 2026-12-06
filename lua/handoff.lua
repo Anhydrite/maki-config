@@ -37,10 +37,13 @@ plan mode wins.
   change needs. A small, complete diff beats a broad one.
 - Skip the planning phase and extra exploration: read only what the change
   needs, then implement.
-- Update the tests the change touches. Run only the specific test(s) you wrote
-  or adapted: one file, a `::nodeid`, or a `-k` filter on a named file. Never
-  run the full suite, bare `make`, `make test`, `make all`, `make test-cover`,
-  `make test-gate`, or any whole-project test command.
+- Write or adapt a red→green test only if the change touches an observable
+  behaviour, and run only that test: one file, a `::nodeid`, or a `-k` filter
+  on a named file. That test is a temporary scaffold: once the change is
+  integrated, delete it, or promote it to a functional test under a behaviour
+  name if it protects a real user path. Never run the full suite, bare `make`,
+  `make test`, `make all`, `make test-cover`, `make test-gate`, or any
+  whole-project test command.
 - Self-validation is read-only plus lint/format: re-read the diff, check
   imports and every call site, run `make format` / `make lint` (or the project
   formatter and linter). Do not launch builds, full CI, or anything that runs
@@ -139,6 +142,32 @@ local function is_assignment(token)
 end
 
 -- Split on shell separators outside quotes: `;`, `&&`, `||`, `|`, newlines.
+-- One heredoc body is DATA, not shell. Without this, a Python edit whose
+-- replacement text contains "go test" was split on newline and classified as a
+-- suite run (measured 2026-11-21 and 2026-11-22, two blocked doc edits).
+local function strip_heredocs(text)
+  local lines = {}
+  for line in (text .. "\n"):gmatch("(.-)\n") do
+    lines[#lines + 1] = line
+  end
+  local out, i = {}, 1
+  while i <= #lines do
+    local line = lines[i]
+    out[#out + 1] = line
+    local delim = line:match("<<%-?%s*['\"]?([%a_][%w_]*)['\"]?")
+    if delim then
+      i = i + 1
+      while i <= #lines do
+        local body = lines[i]:gsub("^%s+", ""):gsub("%s+$", "")
+        if body == delim then break end
+        i = i + 1
+      end
+    end
+    i = i + 1
+  end
+  return table.concat(out, "\n")
+end
+
 local function split_top(text)
   local parts, buf = {}, {}
   local i, n = 1, #text
@@ -582,6 +611,19 @@ local function cible_go(args)
   return false
 end
 
+-- `-list` énumère les tests, il n'en exécute aucun : c'est une lecture.
+local function liste_go(args)
+  for i, arg in ipairs(args) do
+    if arg:match("^%-%-?list=") then
+      return true
+    end
+    if (arg == "-list" or arg == "--list") and (args[i + 1] or "") ~= "" then
+      return true
+    end
+  end
+  return false
+end
+
 local function classify_segment(segment)
   segment = trim(segment)
   if segment == "" then
@@ -677,7 +719,7 @@ local function classify_segment(segment)
       if arg:sub(1, 1) ~= "-" and arg:lower():match("^test") then
         -- R7 (audit du 2026-11-11) : `go test -run <motif>` EST le test ciblé
         -- que le mode demande. Un motif vide, `.` ou `.*` ne cible rien.
-        if name == "go" and cible_go(args) then
+        if name == "go" and (cible_go(args) or liste_go(args)) then
           return "allow"
         end
         return "deny", name .. " " .. arg .. " runs the test suite"
@@ -704,7 +746,7 @@ classify = function(command)
   if type(command) ~= "string" or trim(command) == "" then
     return "allow"
   end
-  for _, segment in ipairs(split_top(command)) do
+  for _, segment in ipairs(split_top(strip_heredocs(command))) do
     local verdict, reason = classify_segment(segment)
     if verdict == "deny" then
       return "deny", reason

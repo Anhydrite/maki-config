@@ -532,6 +532,8 @@ local function ledger_template()
     "- Le tour qui fait le travail met SA ligne a jour dans le meme geste. Un tour qui",
     "  n'ecrit pas compte comme un tour sans progres, et deux d'affilee arretent la relance.",
     "- Jamais « fait » sans preuve : la colonne 4 cite le fichier, le test ou la sortie obtenue.",
+    "- Le test rouge→vert est un échafaudage : supprime-le à l'intégration, ou promeus-le en test",
+    "  fonctionnel sous un nom de comportement s'il protège un parcours réel.",
     "- Un identifiant neuf a chaque demande, jamais reutilise, jamais renummerote.",
     "- Une ligne que l'agent ne peut pas traiter (decision a rendre, geste d'exploitation)",
     "  reste en attente avec la raison ecrite ; la relance la posera en question au lieu",
@@ -680,7 +682,7 @@ local function resume_note(st, path, total, done, unfinished, traitable)
   return string.format(
     "[relance %d/%s] %s porte encore %d tâche(s) non finie(s) sur %d : %s. "
       .. cible
-      .. "Traite-la entièrement (code, test rouge→vert, doc, preuve), puis mets SA ligne à jour dans le même geste : "
+      .. "Traite-la entièrement (code, doc, preuve), avec un test rouge→vert ciblé SEULEMENT si la tâche touche un comportement observable ; ce test est un échafaudage TEMPORAIRE : une fois la feature intégrée, supprime-le, ou promeus-le en test fonctionnel sous un nom de comportement s'il protège un parcours réel. Pas de suite complète hors commit. Puis mets SA ligne à jour dans le même geste : "
       .. "un tour qui ne touche pas le fichier compte comme un tour sans progrès, et deux d'affilée arrêtent la relance. "
       .. "Le FICHIER est le juge, jamais le résumé : si tu viens d'être compacté, relis la ligne et son état avant de conclure "
       .. "qu'elle est finie, et ne te fie pas au récit du résumé pour dire que le lot est terminé. "

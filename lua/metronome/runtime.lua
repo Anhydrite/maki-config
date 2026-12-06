@@ -168,11 +168,11 @@ function M.resolve_ctx(input, ctx)
 end
 
 local DEFAULT_ROLES = {
-  qualifier = { model = "ocgo/deepseek-v4.1-flash", thinking = "high" },
-  analyst = { model = "ocgo/deepseek-v4.1-flash", thinking = "medium" },
-  implementer = { model = "opencode-go/kimi-k3", thinking = "max" },
-  reviewer = { model = "ocgo/deepseek-v4-pro", thinking = "high" },
-  deployer = { model = "ocgo/deepseek-v4.1-flash", thinking = "medium" },
+  qualifier = { model = "opencode-go/deepseek-v4.1-flash", thinking = "low" },
+  analyst = { model = "opencode-go/deepseek-v4.1-flash", thinking = "low" },
+  implementer = { model = "opencode-go/deepseek-v4.1-flash", thinking = "low" },
+  reviewer = { model = "opencode-go/deepseek-v4.1-flash", thinking = "low" },
+  deployer = { model = "opencode-go/deepseek-v4.1-flash", thinking = "low" },
 }
 
 local ROLE_ORDER = { "qualifier", "analyst", "implementer", "reviewer", "deployer" }
