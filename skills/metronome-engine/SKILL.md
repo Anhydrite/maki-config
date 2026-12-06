@@ -8,6 +8,34 @@ allowed-tools: "Bash,Read,Edit,Write"
 
 # Driving the Metronome engine
 
+## You never edit the code yourself
+
+In a project bound to Metronome (a `.metronome/plan.json` exists) you are the
+conductor, not a hand. Even for a one-line change, even when you can see exactly
+which file to touch: **you write the sheet and dispatch it.**
+
+```bash
+metronome dispatch "the row says ISO in one word, not the whole sentence"
+```
+
+That single command asks the qualifier for one sheet, appends it to the plan,
+refuses it if `plan check` would (rolled back, nothing dispatched), and calls
+`tick`. One sentence in, one agent out, no file touched by you. Then you report
+the board and stop -- see below.
+
+Reasons this is a rule and not a preference:
+
+- A change you make by hand has no sheet, no checks report, no review and no
+  deployment record. The board cannot show it, so the next reader cannot trust
+  it.
+- Two sessions editing the same tree produce uncommitted duplicates of work the
+  pipeline already merged. That has happened: the same row was merged twice.
+- `dispatch` is one call. Editing by hand is `grep`, `read`, `edit`, `test`,
+  `git` -- a dozen calls. The cheap path and the honest path are the same path.
+
+You edit a file directly only when the human asks for the engine itself, in a
+project that has no `.metronome/`, or when they explicitly say "just do it here".
+
 ## Dispatch, then stop
 
 The agents run in their own tmux sessions. Your turn does not have to survive
@@ -45,6 +73,7 @@ metronome plan check                 # is .metronome/plan.json sound?
 metronome board                      # where is every task? (text)
 metronome board --json               # the same, for a script
 metronome status --watch --interval 2   # the board again and again, read-only
+metronome dispatch "one sentence"    # sentence -> sheet -> plan check -> tick
 metronome tick --max-parallel 2      # one drain pass: start, dead, wait
 metronome tick --deliver             # the same pass, plus push what is green
 metronome daemon --interval 15       # the loop, if you are not the loop
@@ -100,9 +129,11 @@ you report what the board says:
    Write `.metronome/config.toml`: `[engine].backend`, `[checks].default` (the
    project's real suite -- the one `init` guessed is this repository's, not theirs),
    `[deploy].command` (what "deployed" means here). Say what you chose.
-3. **Turn the sentence into sheets**: one task per change, disjoint files, an
-   acceptance line per promise, a check that proves it. Anything you cannot decide
-   is a question to the human, not a guess.
+3. **Turn the sentence into sheets**: `metronome dispatch "<their sentence>"` does
+   it in one call -- one task per change, disjoint files, an acceptance line per
+   promise, a check that proves it. Anything you cannot decide is a question to
+   the human, not a guess, and `dispatch` reports it as one instead of inventing
+   a file.
 4. **`metronome plan check`**, then `metronome tick --max-parallel N`. Do not sleep:
    `tick` again, or read `metronome status`.
 5. **Answer what blocks**: a row with `[? …]` waits on the human. Ask it in your
