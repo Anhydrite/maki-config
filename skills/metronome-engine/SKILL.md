@@ -33,8 +33,10 @@ Reasons this is a rule and not a preference:
 - `dispatch` is one call. Editing by hand is `grep`, `read`, `edit`, `test`,
   `git` -- a dozen calls. The cheap path and the honest path are the same path.
 
-You edit a file directly only when the human asks for the engine itself, in a
-project that has no `.metronome/`, or when they explicitly say "just do it here".
+`metronome init` writes that rule into the repository's `AGENTS.md`, so a session
+reads it at start whether or not it loaded this skill. You edit a file directly
+only when the human asks for the engine itself, in a project that has no
+`.metronome/`, or when they explicitly say "just do it here".
 
 ## Dispatch, then stop
 
@@ -262,6 +264,11 @@ so they get `kind: "ops"`, a `command`, and no `files` and no `checks`:
  "acceptance": ["the machine answers as olivier and its old name is gone"],
  "command": "anhywhere rename asd olivier"}
 ```
+
+`dispatch` chooses the lane for you: a sentence about the running system (a
+maintenance, a stuck service, a repair) becomes an `ops` sheet with a command; a
+sentence about the code becomes a `code` sheet with files and checks. You do not
+pick, and you do not ask the human to pick.
 
 - `plan check` accepts it without files or checks, and refuses an ops task with
   no `command`, or an unknown `kind`, by name.
