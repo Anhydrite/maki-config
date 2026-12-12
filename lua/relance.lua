@@ -249,6 +249,7 @@ local function write_state_file()
         armed = true,
         max = st.max or 0,
         path = st.path,
+        tree = st.tree,
         runs = st.runs or 0,
         strikes = st.strikes or 0,
         last_sig = st.last_sig,
@@ -409,6 +410,7 @@ local function state_for(session_id)
       strikes = 0,
       last_sig = nil,
       path = nil,
+      tree = nil,
       max = DEFAULT_MAX,
       restored = false,
       retries = 0,
@@ -422,6 +424,7 @@ local function state_for(session_id)
       strikes = 0,
       last_sig = nil,
       path = nil,
+      tree = nil,
       max = DEFAULT_MAX,
       restored = false,
       retries = 0,
@@ -432,6 +435,7 @@ local function state_for(session_id)
     if saved then
       st.armed = true
       st.path = saved.path
+      st.tree = saved.tree
       if type(saved.max) == "number" then
         st.max = saved.max
       end
@@ -473,6 +477,41 @@ local function find_ledger(cwd, wanted)
     dir = parent
   end
   return nil, nil
+end
+
+-- L'ARBRE QUI CONDUIT LA RELANCE : la racine du registre, jamais le cwd du
+-- processus maki. Mesure du 2026-12-11 : une session de gate (worktree
+-- `/root/.local/state/no-mistakes/...`) recevait le SUIVI de `/root/AnhyWhere`
+-- et repartait dans une demande qui n'etait pas la sienne.
+local function arbre_conducteur(path)
+  if not path or path == "" then
+    return nil
+  end
+  local dir = maki.fs.dirname(path)
+  while dir and dir ~= "" and dir ~= "." and dir ~= "/" do
+    if maki.fs.metadata(maki.fs.joinpath(dir, ".git")) then
+      return dir
+    end
+    local parent = maki.fs.dirname(dir)
+    if not parent or parent == dir then
+      break
+    end
+    dir = parent
+  end
+  return maki.fs.dirname(path)
+end
+
+-- Une session ne recoit la relance que si son arbre EST celui du registre, ou
+-- vit dessous. Un cwd inconnu ne prouve rien, donc il ne reveille pas.
+local function dans_arbre(cwd, arbre)
+  if not cwd or not arbre then
+    return false
+  end
+  if cwd == arbre then
+    return true
+  end
+  local prefixe = arbre:sub(-1) == "/" and arbre or (arbre .. "/")
+  return cwd:sub(1, #prefixe) == prefixe
 end
 
 local function rel(path)
@@ -782,8 +821,18 @@ step = function(session_id, kick, reason_from_turn)
     return stop(session_id, "session illisible : " .. tostring(err), true)
   end
 
-  local cwd = snapshot.cwd or maki.uv.cwd()
-  local path, text = find_ledger(cwd, st.path)
+  -- PORTEE : seule la session de l'arbre conducteur est reveillee. Le cwd de la
+  -- session est la seule preuve de son arbre ; celui du processus maki est
+  -- celui du conducteur et ne dit rien d'elle, donc il ne sert plus de repli.
+  local cwd = snapshot.cwd
+  local arbre = st.tree or (st.path and arbre_conducteur(st.path))
+  if arbre and not dans_arbre(cwd, arbre) then
+    return stop(session_id, string.format(
+      "session d'un autre arbre (%s) : la relance conduite depuis %s ne la reveille pas",
+      rel(cwd or "inconnu"), rel(arbre)), true)
+  end
+  local path, text = find_ledger(cwd or maki.uv.cwd(), st.path)
+  st.tree = st.tree or (path and arbre_conducteur(path))
   if not path then
     return stop(session_id, "aucun suivi.md trouvé depuis " .. rel(cwd or "?") .. " — /relance init crée " .. INIT_TARGET, true)
   end
@@ -1020,6 +1069,8 @@ maki.api.register_command({
       maki.ui.flash("Relance : aucun suivi.md trouvé depuis " .. rel(cwd or "?") .. " — /relance init crée " .. INIT_TARGET .. ".")
       return
     end
+    st.path = path
+    st.tree = arbre_conducteur(path)
     local total, done, unfinished = parse(text)
     maki.ui.flash(string.format(
       "Relance armée : %s, %d non finie(s) / %d (dont %d en attente de décision), plafond %s.",
@@ -1188,6 +1239,8 @@ return {
     resume_note = resume_note,
     estDoublon = estDoublon,
     dedup_window = function() return PROMPT_DEDUP_SECS end,
+    arbre_conducteur = arbre_conducteur,
+    dans_arbre = dans_arbre,
     state_for = state_for,
     schedule_retry = schedule_retry,
     retry_policy = function() return MAX_OCCUPIED_RETRIES, RETRY_DELAY_MS, SLOW_RETRY_DELAY_MS end,

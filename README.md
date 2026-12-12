@@ -24,6 +24,7 @@ rules, and Lua plugins. Clone it on a new machine and you get everything back.
 | `plugin/relance.lua` | Package entry point for `/relance` |
 | `plugin/handoff.lua` | Package entry point for handoff mode |
 | `tests/resume-matrix.sh` | Proof of the resume path: five isolated Maki runs, expected matrix in the header |
+| `tests/relance-portee.sh` | Proof that the relance wakes only the tree that conducts the ledger |
 | `commands/humanizer.md` | `/user:humanizer <text>` — wraps the `humanizer` skill |
 | `skills/chrome-devtools-axi/SKILL.md` | `chrome-devtools-axi` browser skill, imported from the pi setup |
 | `commands/chrome-devtools-axi.md` | `/user:chrome-devtools-axi <tâche>` — invokes that skill |
@@ -326,11 +327,19 @@ are blocked and get raised as questions), and the rule that the turn doing the
 work updates its own row. Its example identifiers (`REQ-AAAAMMJJ-NN`) are not
 counted, so a fresh ledger does not launch a loop until a real line is written.
 
+**Scope.** The relance wakes the session that conducts the ledger and no other:
+a session whose working directory is the tree holding the ledger (or below it)
+is woken; a session in another tree — a gate worktree, another lane — or a
+session whose working directory is unknown is left alone. The process working
+directory is no longer a fallback, because it is the conductor's and says
+nothing about the session being woken. `bash tests/relance-portee.sh` proves
+the six cases.
+
 Guards, in order: no unfinished line, cancelled turn, two relaunches without the
 file changing, then the optional cap. Arming is written to
 `~/.local/state/maki/relance/state.json`, so it survives `/reload`, a restart
-and an auto-compaction. The file also records `runs` and the ledger `path` after
-every relaunch, so it tells the truth about what happened.
+and an auto-compaction. The file also records `runs`, the ledger `path` and the
+conducting `tree` after every relaunch, so it tells the truth about what happened.
 
 The loop never takes the floor from you: if the session is still `working`, has
 a queued prompt, or has text in the input box, it steps aside — but it retries
